@@ -1,47 +1,148 @@
 package com.example.seephoto
 
+import android.content.ActivityNotFoundException
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.seephoto.data.Selection
+import com.example.seephoto.ui.LibraryScreen
+import com.example.seephoto.ui.StudyScreen
 import com.example.seephoto.ui.theme.SeePhotoTheme
 
 class MainActivity : ComponentActivity() {
+    private val library by viewModels<LibraryViewModel>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             SeePhotoTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+                SeePhoto(library)
             }
         }
     }
 }
 
 @Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
+private fun SeePhoto(model: LibraryViewModel) {
+    val context = LocalContext.current
+    val directoryList = rememberLazyListState()
+    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    val directoryPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { tree ->
+        if (tree != null) model.importPhotos(target, Selection.Directory(tree))
+    }
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) target?.let { model.importPhotos(it, Selection.Pictures(uris)) }
+    }
+    fun launchPicker(destination: String?, launch: () -> Unit) {
+        target = destination
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "无法打开系统文件选择器，请检查手机的文件管理应用", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(model) {
+        model.notices.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
+
+    val album = model.current
+    val goBack = { model.openAlbum(null) }
+    BackHandler(enabled = album != null, onBack = goBack)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            when {
+                model.loading -> CircularProgressIndicator()
+                model.loadFailed -> Button(onClick = model::reload) { Text("读取失败，点击重试") }
+                album == null -> LibraryScreen(
+                    albums = model.albums,
+                    listState = directoryList,
+                    onOpen = model::openAlbum,
+                    onCreate = model::create,
+                    onRename = model::rename,
+                    onDelete = model::delete,
+                    onImport = { launchPicker(null) { directoryPicker.launch(null) } },
+                )
+                else -> key(album.name, album.photos.size) {
+                    StudyScreen(
+                        album = album,
+                        onBack = goBack,
+                        onSettled = { model.onSettled(album, it) },
+                        onPickPhotos = {
+                            launchPicker(album.name) { photoPicker.launch(arrayOf("image/*")) }
+                        },
+                        onAddFolder = {
+                            launchPicker(album.name) { directoryPicker.launch(null) }
+                        },
+                        onRemove = { model.remove(album, it) },
+                    )
+                }
+            }
+        }
+    }
+    model.progress?.let { ImportDialog(it, model::stopImport) }
 }
 
-@Preview(showBackground = true)
 @Composable
-fun GreetingPreview() {
-    SeePhotoTheme {
-        Greeting("Android")
-    }
+private fun ImportDialog(progress: Progress, onStop: () -> Unit) {
+    val total = progress.total
+    val done = progress.done
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(if (progress.stopping) "正在停止…" else "导入图片") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (total == 0) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("正在查找图片…")
+                } else {
+                    LinearProgressIndicator(
+                        progress = { done.toFloat() / total },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("已处理 $done / $total 张，停止后保留已导入的图片。")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onStop, enabled = !progress.stopping) { Text("停止导入") }
+        },
+    )
 }
