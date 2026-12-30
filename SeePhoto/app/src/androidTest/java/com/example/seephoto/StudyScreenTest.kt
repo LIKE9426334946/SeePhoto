@@ -13,6 +13,8 @@ import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.seephoto.data.Album
+import com.example.seephoto.data.AlbumPath
+import com.example.seephoto.data.FolderPath
 import com.example.seephoto.data.Photo
 import com.example.seephoto.ui.StudyScreen
 import com.example.seephoto.ui.theme.SeePhotoTheme
@@ -46,12 +48,14 @@ class StudyScreenTest {
             Photo(file, file.lastModified())
         }
         bitmap.recycle()
-        val album = Album("测试目录", photos, 0)
+        val album = Album(AlbumPath(FolderPath("测试目录"), "测试子目录"), photos, 0)
         compose.setContent {
             SeePhotoTheme {
                 StudyScreen(album, onBack = {}, onSettled = {}, onPickPhotos = {}, onAddFolder = {}, onRemove = {})
             }
         }
+        compose.onNodeWithText("测试目录").assertIsDisplayed()
+        compose.onNodeWithText("测试子目录").assertIsDisplayed()
         compose.onNodeWithContentDescription("上一张").assertIsNotEnabled()
         compose.onNodeWithText("apple").assertDoesNotExist()
         compose.onNodeWithText("显示单词").performClick()

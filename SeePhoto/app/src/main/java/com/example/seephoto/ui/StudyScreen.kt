@@ -80,11 +80,18 @@ internal fun StudyScreen(
         Modifier.widthIn(max = 1024.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Glyph(R.drawable.ic_left, "返回目录") }
-            Text(
-                album.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
-                fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            IconButton(onClick = onBack) { Glyph(R.drawable.ic_left, "返回子目录列表") }
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    album.path.parent.name, color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    album.name, fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 "$number / $count",
                 Modifier.background(colors.primaryContainer, CircleShape).padding(12.dp, 6.dp),
@@ -145,7 +152,7 @@ internal fun StudyScreen(
     removal?.let { index ->
         DeleteDialog(
             title = "移除这张图片？",
-            message = "仅移除当前目录中的副本，手机里的原图会保留。",
+            message = "仅移除当前子目录中的副本，手机里的原图会保留。",
             confirmLabel = "移除",
             onDismiss = { removal = null },
             onConfirm = {
@@ -245,7 +252,7 @@ private fun EmptyAlbum(pickPhotos: () -> Unit, addFolder: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) { Glyph(R.drawable.ic_folder) }
         Spacer(Modifier.height(18.dp))
-        Text("目录里还没有图片", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+        Text("子目录里还没有图片", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         Text("文件名会自动成为单词，可多选图片。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))

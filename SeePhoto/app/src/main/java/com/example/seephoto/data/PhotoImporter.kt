@@ -19,11 +19,12 @@ internal sealed interface Selection {
 }
 
 internal data class ImportResult(
-    val album: String?,
+    val destination: Location?,
     val added: Int,
     val duplicates: Int,
     val failed: Int,
     val stopped: Boolean,
+    val unreadableFolders: Int = 0,
 )
 
 internal class PhotoImporter(
@@ -32,16 +33,22 @@ internal class PhotoImporter(
 ) {
     private data class Source(val uri: Uri, val name: String? = null)
 
+    private data class Child(val id: String, val name: String)
+    private data class Batch(val name: String?, val photos: List<Source>)
+    private data class Plan(val title: String?, val batches: List<Batch>, val unreadable: Int = 0)
+
     private fun displayName(uri: Uri): String? =
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
-    // Fetch names and types in one query. Subdirectories can be imported as separate albums.
-    private fun children(tree: Uri, stopped: () -> Boolean): List<Source> {
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            tree, DocumentsContract.getTreeDocumentId(tree)
-        )
+    private fun children(
+        tree: Uri,
+        documentId: String,
+        stopped: () -> Boolean,
+        folders: MutableList<Child>? = null,
+    ): List<Source> {
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
         val columns = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
         )
@@ -52,7 +59,10 @@ internal class PhotoImporter(
             while (!stopped() && it.moveToNext()) {
                 val name = it.getString(1).orEmpty()
                 val type = it.getString(2).orEmpty()
-                if (type == Document.MIME_TYPE_DIR) continue
+                if (type == Document.MIME_TYPE_DIR) {
+                    folders?.add(Child(it.getString(0), name))
+                    continue
+                }
                 if (!type.startsWith("image/") && name.substringAfterLast('.').lowercase() !in suffixes) {
                     continue
                 }
@@ -61,6 +71,42 @@ internal class PhotoImporter(
             }
         }
         return entries
+    }
+
+    // Only a home import creates a whole directory tree. Importing into a directory
+    // or a subfolder reads just the selected level, so unrelated pictures never mix.
+    private fun plan(target: Location, selection: Selection, stopped: () -> Boolean): Plan {
+        if (selection is Selection.Pictures) {
+            require(target is AlbumPath)
+            return Plan(null, listOf(Batch(null, selection.uris.distinct().map { Source(it) })))
+        }
+        require(selection is Selection.Directory)
+        val tree = selection.tree
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        val title = if (target is AlbumPath) {
+            null
+        } else {
+            displayName(DocumentsContract.buildDocumentUriUsingTree(tree, id))
+        }
+        val folders = mutableListOf<Child>()
+        val direct = children(tree, id, stopped, if (target == Home) folders else null)
+        val batches = mutableListOf<Batch>()
+        if (direct.isNotEmpty()) {
+            batches.add(Batch(if (target == Home) DEFAULT_ALBUM else title, direct))
+        }
+        var unreadable = 0
+        for (folder in folders) {
+            if (stopped()) break
+            try {
+                val photos = children(tree, folder.id, stopped)
+                if (photos.isNotEmpty()) batches.add(Batch(folder.name, photos))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                unreadable++
+            }
+        }
+        return Plan(title, batches, unreadable)
     }
 
     private fun copyImage(uri: Uri, temp: File, buffer: ByteArray) {
@@ -79,56 +125,67 @@ internal class PhotoImporter(
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException()
     }
 
+    private fun savePhoto(album: AlbumPath, source: Source, buffer: ByteArray): Boolean {
+        val uri = source.uri
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+        val name = source.name ?: displayName(uri) ?: throw IOException()
+        return library.add(album, name) { copyImage(uri, it, buffer) }
+    }
+
     suspend fun importPhotos(
-        target: String?,
+        target: Location,
         selection: Selection,
         stopped: () -> Boolean,
         report: suspend (done: Int, total: Int) -> Unit,
     ): ImportResult {
-        val sources = when (selection) {
-            is Selection.Directory -> children(selection.tree, stopped)
-            is Selection.Pictures -> selection.uris.distinct().map { Source(it) }
+        val plan = plan(target, selection, stopped)
+        val total = plan.batches.sumOf { it.photos.size }
+        if (total == 0 || stopped()) return ImportResult(null, 0, 0, 0, stopped(), plan.unreadable)
+        val parent = when (target) {
+            Home -> FolderPath(library.unusedName(Home, plan.title)).also { library.create(it) }
+            is FolderPath -> target
+            is AlbumPath -> target.parent
         }
-        if (sources.isEmpty() || stopped()) return ImportResult(target, 0, 0, 0, stopped())
-        val album = target ?: run {
-            require(selection is Selection.Directory)
-            val tree = selection.tree
-            val parent = DocumentsContract.buildDocumentUriUsingTree(
-                tree, DocumentsContract.getTreeDocumentId(tree)
-            )
-            library.unusedName(displayName(parent)).also { library.create(it) }
-        }
+        var destination: Location? = null
         var added = 0
         var duplicates = 0
         var failed = 0
         try {
             val buffer = ByteArray(64 * 1024)
-            report(0, sources.size)
+            report(0, total)
             var lastReport = SystemClock.elapsedRealtime()
-            for ((index, source) in sources.withIndex()) {
-                currentCoroutineContext().ensureActive()
+            for (batch in plan.batches) {
                 if (stopped()) break
+                val album = if (target is AlbumPath) target else {
+                    AlbumPath(parent, library.unusedName(parent, batch.name)).also { library.create(it) }
+                }
+                val before = added
                 try {
-                    val uri = source.uri
-                    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-                    val fileName = source.name ?: displayName(uri) ?: throw IOException()
-                    val saved = library.add(album, fileName) { copyImage(uri, it, buffer) }
-                    if (saved) added++ else duplicates++
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // A bad file or revoked provider grant must not roll back previous successes.
-                    failed++
+                    for (source in batch.photos) {
+                        currentCoroutineContext().ensureActive()
+                        if (stopped()) break
+                        try {
+                            if (savePhoto(album, source, buffer)) added++ else duplicates++
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            failed++
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        val done = added + duplicates + failed
+                        if (now - lastReport >= 100 || done == total) {
+                            report(done, total)
+                            lastReport = now
+                        }
+                    }
+                } finally {
+                    if (added == before && target !is AlbumPath) library.delete(album)
                 }
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastReport >= 100 || index == sources.lastIndex) {
-                    report(index + 1, sources.size)
-                    lastReport = now
-                }
+                if (added > before) destination = if (target == Home) parent else album
             }
         } finally {
-            if (target == null && added == 0) library.delete(album)
+            if (target == Home && added == 0) library.delete(parent)
         }
-        return ImportResult(target ?: album.takeIf { added > 0 }, added, duplicates, failed, stopped())
+        return ImportResult(destination, added, duplicates, failed, stopped(), plan.unreadable)
     }
 }

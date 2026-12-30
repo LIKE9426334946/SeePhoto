@@ -36,6 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.seephoto.data.AlbumPath
+import com.example.seephoto.data.Home
+import com.example.seephoto.data.Location
 import com.example.seephoto.data.Selection
 import com.example.seephoto.ui.LibraryScreen
 import com.example.seephoto.ui.StudyScreen
@@ -59,7 +62,7 @@ class MainActivity : ComponentActivity() {
 private fun SeePhoto(model: LibraryViewModel) {
     val context = LocalContext.current
     val directoryList = rememberLazyListState()
-    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    var target by rememberSaveable { mutableStateOf<Location>(Home) }
     val directoryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { tree ->
@@ -68,9 +71,9 @@ private fun SeePhoto(model: LibraryViewModel) {
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) target?.let { model.importPhotos(it, Selection.Pictures(uris)) }
+        if (uris.isNotEmpty() && target is AlbumPath) model.importPhotos(target, Selection.Pictures(uris))
     }
-    fun launchPicker(destination: String?, launch: () -> Unit) {
+    fun launchPicker(destination: Location, launch: () -> Unit) {
         target = destination
         try {
             launch()
@@ -83,33 +86,38 @@ private fun SeePhoto(model: LibraryViewModel) {
         model.notices.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
 
-    val album = model.current
-    val goBack = { model.openAlbum(null) }
-    BackHandler(enabled = album != null, onBack = goBack)
+    val folder = model.currentFolder
+    val album = model.currentAlbum
+    val subdirectoryList = key(folder?.path) { rememberLazyListState() }
+    BackHandler(enabled = model.location != Home, onBack = model::back)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
             when {
                 model.loading -> CircularProgressIndicator()
                 model.loadFailed -> Button(onClick = model::reload) { Text("读取失败，点击重试") }
-                album == null -> LibraryScreen(
-                    albums = model.albums,
-                    listState = directoryList,
-                    onOpen = model::openAlbum,
-                    onCreate = model::create,
-                    onRename = model::rename,
-                    onDelete = model::delete,
-                    onImport = { launchPicker(null) { directoryPicker.launch(null) } },
-                )
-                else -> key(album.name, album.photos.size) {
+                album == null -> key(folder?.path) {
+                    LibraryScreen(
+                        folder = folder?.path,
+                        entries = folder?.albums ?: model.folders,
+                        listState = if (folder == null) directoryList else subdirectoryList,
+                        onBack = model::back,
+                        onOpen = model::navigate,
+                        onCreate = model::create,
+                        onRename = model::rename,
+                        onDelete = model::delete,
+                        onImport = { launchPicker(folder?.path ?: Home) { directoryPicker.launch(null) } },
+                    )
+                }
+                else -> key(album.path, album.photos.size) {
                     StudyScreen(
                         album = album,
-                        onBack = goBack,
+                        onBack = model::back,
                         onSettled = { model.onSettled(album, it) },
                         onPickPhotos = {
-                            launchPicker(album.name) { photoPicker.launch(arrayOf("image/*")) }
+                            launchPicker(album.path) { photoPicker.launch(arrayOf("image/*")) }
                         },
                         onAddFolder = {
-                            launchPicker(album.name) { directoryPicker.launch(null) }
+                            launchPicker(album.path) { directoryPicker.launch(null) }
                         },
                         onRemove = { model.remove(album, it) },
                     )
