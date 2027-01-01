@@ -1,17 +1,18 @@
 package com.example.seephoto.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +51,8 @@ import com.example.seephoto.data.Album
 import com.example.seephoto.data.Photo
 import kotlinx.coroutines.launch
 
+private enum class StudyMode { PHOTO, CONTROLS, WORD }
+
 @Composable
 internal fun StudyScreen(
     album: Album,
@@ -62,13 +64,20 @@ internal fun StudyScreen(
 ) {
     val photos = album.photos
     val count = photos.size
+    if (photos.isEmpty()) {
+        Column(Modifier.widthIn(max = 1024.dp).fillMaxSize().padding(16.dp, 6.dp)) {
+            StudyHeader(album, 0, onBack)
+            EmptyAlbum(onPickPhotos, onAddFolder)
+        }
+        return
+    }
+
     val pager = rememberPagerState(initialPage = album.position) { count }
     val scope = rememberCoroutineScope()
-    val page = pager.currentPage.coerceIn(0, photos.lastIndex.coerceAtLeast(0))
-    val number = if (count == 0) 0 else page + 1
+    val page = pager.currentPage.coerceIn(photos.indices)
     val moving = pager.isScrollInProgress
-    // Discard the answer as soon as a drag begins, including swipes back to a previous card.
-    var revealed by remember(page, moving) { mutableStateOf(false) }
+    // A drag discards both the overlay and the answer, even when the page snaps back.
+    var mode by remember(album.path, page, moving) { mutableStateOf(StudyMode.PHOTO) }
     var removal by rememberSaveable { mutableStateOf<Int?>(null) }
     val notify by rememberUpdatedState(onSettled)
     LaunchedEffect(pager) {
@@ -76,75 +85,54 @@ internal fun StudyScreen(
     }
 
     val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.widthIn(max = 1024.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Glyph(R.drawable.ic_left, "返回子目录列表") }
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    album.path.parent.name, color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    album.name, fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                "$number / $count",
-                Modifier.background(colors.primaryContainer, CircleShape).padding(12.dp, 6.dp),
-                color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge,
-            )
-            if (count > 0) {
-                MoreActions(
-                    "学习选项",
-                    "添加图片" to onPickPhotos,
-                    "从文件夹追加" to onAddFolder,
-                    "从头开始" to {
-                        revealed = false
-                        scope.launch { pager.scrollToPage(0) }
-                        Unit
-                    },
-                    "移除这张图片" to { removal = page },
-                )
-            }
+    val controlsVisible = !moving && mode != StudyMode.PHOTO
+    Box(Modifier.fillMaxSize().background(colors.surface)) {
+        // The pager stays mounted at the same size while controls appear above it.
+        PhotoPager(pager, photos, controlsVisible) {
+            mode = if (controlsVisible) StudyMode.PHOTO else StudyMode.CONTROLS
         }
-        if (count == 0) {
-            EmptyAlbum(onPickPhotos, onAddFolder)
-        } else {
-            LinearProgressIndicator(
-                progress = { number.toFloat() / count },
-                modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp),
-                trackColor = colors.surfaceVariant,
-            )
-            BoxWithConstraints(Modifier.fillMaxSize().padding(top = 14.dp, bottom = 10.dp)) {
-                val controls: @Composable (Modifier) -> Unit = { modifier ->
-                    StudyControls(
-                        modifier = modifier,
-                        answer = if (revealed && !moving) photos[page].word else null,
-                        page = page,
-                        count = count,
-                        moving = moving,
-                        toggle = { revealed = !revealed },
-                        move = { to ->
-                            revealed = false
-                            scope.launch { pager.animateScrollToPage(to) }
-                        },
+
+        if (controlsVisible) {
+            val panel = colors.background.copy(alpha = 0.96f)
+            Box(Modifier.matchParentSize().safeDrawingPadding().padding(12.dp)) {
+                Column(
+                    Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxWidth()
+                        .background(panel, RoundedCornerShape(20.dp)).padding(6.dp),
+                ) {
+                    StudyHeader(album, page + 1, onBack) {
+                        MoreActions(
+                            "学习选项",
+                            "添加图片" to onPickPhotos,
+                            "从文件夹追加" to onAddFolder,
+                            "从头开始" to {
+                                mode = StudyMode.PHOTO
+                                scope.launch { pager.scrollToPage(0) }
+                                Unit
+                            },
+                            "移除这张图片" to { removal = page },
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (page + 1).toFloat() / count },
+                        modifier = Modifier.padding(12.dp, 4.dp).fillMaxWidth().height(4.dp),
+                        trackColor = colors.surfaceVariant,
                     )
                 }
-                if (maxWidth >= 560.dp && maxHeight < 440.dp) {
-                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                        PhotoPager(pager, photos, Modifier.weight(1f).fillMaxHeight())
-                        controls(Modifier.weight(0.85f).padding(start = 16.dp))
-                    }
-                } else {
-                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        PhotoPager(pager, photos, Modifier.weight(1f).fillMaxWidth())
-                        controls(Modifier.widthIn(max = 480.dp).fillMaxWidth())
-                    }
-                }
+                StudyControls(
+                    modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 480.dp).fillMaxWidth()
+                        .background(panel, RoundedCornerShape(24.dp)).padding(10.dp),
+                    answer = if (mode == StudyMode.WORD) photos[page].word else null,
+                    page = page,
+                    count = count,
+                    toggle = {
+                        mode = if (mode == StudyMode.WORD) StudyMode.CONTROLS else StudyMode.WORD
+                    },
+                    dismiss = { mode = StudyMode.PHOTO },
+                    move = { to ->
+                        mode = StudyMode.PHOTO
+                        scope.launch { pager.animateScrollToPage(to) }
+                    },
+                )
             }
         }
     }
@@ -164,18 +152,59 @@ internal fun StudyScreen(
 }
 
 @Composable
-private fun PhotoPager(pager: PagerState, photos: List<Photo>, modifier: Modifier) {
+private fun StudyHeader(
+    album: Album,
+    number: Int,
+    onBack: () -> Unit,
+    actions: @Composable () -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    val count = album.photos.size
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Glyph(R.drawable.ic_left, "返回子目录列表") }
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                album.path.parent.name, color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                album.name, fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            "$number / $count",
+            Modifier.background(colors.primaryContainer, CircleShape).padding(12.dp, 6.dp),
+            color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge,
+        )
+        actions()
+    }
+}
+
+@Composable
+private fun PhotoPager(
+    pager: PagerState,
+    photos: List<Photo>,
+    controlsVisible: Boolean,
+    onTap: () -> Unit,
+) {
     HorizontalPager(
         state = pager,
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         beyondViewportPageCount = 1,
         pageSpacing = 14.dp,
         key = { photos[it].file.name },
     ) { index ->
         val number = index + 1
+        // A page click is cancelled when the pager takes over a horizontal drag.
         Box(
-            Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surface)
+            Modifier.fillMaxSize().clickable(
+                interactionSource = null,
+                indication = null,
+                onClickLabel = if (controlsVisible) "收起学习控件" else "显示学习控件",
+                onClick = { if (!pager.isScrollInProgress && pager.currentPage == index) onTap() },
+            )
         ) {
             PhotoImage(photos[index], "第 $number 张图片")
         }
@@ -188,14 +217,18 @@ private fun StudyControls(
     answer: String?,
     page: Int,
     count: Int,
-    moving: Boolean,
     toggle: () -> Unit,
+    dismiss: () -> Unit,
     move: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        // Keep the picture and the controls stationary, even for long phrases.
-        Box(Modifier.fillMaxWidth().height(92.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 38.dp, max = 92.dp)
+                .clickable(interactionSource = null, indication = null, onClick = dismiss)
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             if (answer == null) {
                 Text(
                     if (count > 1) "左右滑动切换图片" else "这张图片对应哪个单词？",
@@ -216,25 +249,24 @@ private fun StudyControls(
         }
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 onClick = { move(page - 1) },
-                enabled = !moving && page > 0,
-                modifier = Modifier.size(52.dp).background(colors.surface, CircleShape),
+                enabled = page > 0,
+                modifier = Modifier.size(48.dp).background(colors.surface, CircleShape),
             ) { Glyph(R.drawable.ic_left, "上一张") }
             ActionButton(
                 label = if (answer == null) "显示单词" else "隐藏单词",
                 icon = if (answer == null) R.drawable.ic_eye else R.drawable.ic_hide,
                 onClick = toggle,
                 modifier = Modifier.weight(1f),
-                enabled = !moving,
             )
             IconButton(
                 onClick = { move(page + 1) },
-                enabled = !moving && page < count - 1,
-                modifier = Modifier.size(52.dp).background(colors.surface, CircleShape),
+                enabled = page < count - 1,
+                modifier = Modifier.size(48.dp).background(colors.surface, CircleShape),
             ) { Glyph(R.drawable.ic_left, "下一张", Modifier.rotate(180f)) }
         }
     }

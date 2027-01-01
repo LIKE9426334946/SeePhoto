@@ -2,6 +2,7 @@ package com.example.seephoto
 
 import android.content.ActivityNotFoundException
 import android.os.Bundle
+import android.view.Window
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -26,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -36,6 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.seephoto.data.AlbumPath
 import com.example.seephoto.data.Home
 import com.example.seephoto.data.Location
@@ -52,14 +57,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             SeePhotoTheme {
-                SeePhoto(library)
+                SeePhoto(library, window)
             }
         }
     }
 }
 
 @Composable
-private fun SeePhoto(model: LibraryViewModel) {
+private fun SeePhoto(model: LibraryViewModel, window: Window) {
     val context = LocalContext.current
     val directoryList = rememberLazyListState()
     var target by rememberSaveable { mutableStateOf<Location>(Home) }
@@ -90,8 +95,24 @@ private fun SeePhoto(model: LibraryViewModel) {
     val album = model.currentAlbum
     val subdirectoryList = key(folder?.path) { rememberLazyListState() }
     BackHandler(enabled = model.location != Home, onBack = model::back)
+    val viewingPhotos = !model.loading && !model.loadFailed && !album?.photos.isNullOrEmpty()
+    if (viewingPhotos) {
+        // Keep the system bars out of the pager's layout for the entire viewing session.
+        DisposableEffect(window) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            val previousBehavior = controller.systemBarsBehavior
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                controller.systemBarsBehavior = previousBehavior
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+        val frame = if (viewingPhotos) Modifier else Modifier.safeDrawingPadding()
+        Box(Modifier.fillMaxSize().then(frame), contentAlignment = Alignment.Center) {
             when {
                 model.loading -> CircularProgressIndicator()
                 model.loadFailed -> Button(onClick = model::reload) { Text("读取失败，点击重试") }
